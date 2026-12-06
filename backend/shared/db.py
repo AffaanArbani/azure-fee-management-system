@@ -3,6 +3,7 @@ import logging
 import os
 import struct
 from contextlib import contextmanager
+from typing import Iterator, Optional
 
 import pyodbc
 from azure.identity import DefaultAzureCredential
@@ -10,8 +11,34 @@ from azure.identity import DefaultAzureCredential
 
 logger = logging.getLogger(__name__)
 
+# SQL Server ODBC access-token configuration.
 SQL_COPT_SS_ACCESS_TOKEN = 1256
 SQL_SCOPE = "https://database.windows.net/.default"
+
+# Reuse the credential object across Function invocations.
+# DefaultAzureCredential manages access-token caching and renewal.
+_credential: Optional[DefaultAzureCredential] = None
+
+
+def get_credential() -> DefaultAzureCredential:
+    """
+    Return a reusable Azure credential.
+
+    Local development:
+        Uses Azure CLI credentials.
+
+    Azure deployment:
+        Uses the Function App's Managed Identity.
+    """
+
+    global _credential
+
+    if _credential is None:
+        _credential = DefaultAzureCredential(
+            exclude_interactive_browser_credential=True
+        )
+
+    return _credential
 
 
 def get_connection_string() -> str:
@@ -19,11 +46,11 @@ def get_connection_string() -> str:
     Build the Azure SQL ODBC connection string.
 
     Required environment variables:
-    SQL_SERVER
-    SQL_DATABASE
+        SQL_SERVER
+        SQL_DATABASE
 
-    Authentication is handled through Azure access tokens,
-    not database usernames or passwords.
+    Authentication uses Azure access tokens.
+    No SQL username or password is required.
     """
 
     server = os.getenv("SQL_SERVER")
@@ -49,22 +76,14 @@ def get_access_token() -> bytes:
     """
     Obtain an Azure SQL access token.
 
-    Local development:
-        Uses Azure CLI credentials through DefaultAzureCredential.
-
-    Azure deployment:
-        Uses Managed Identity when configured.
+    The ODBC driver expects the token as UTF-16-LE bytes
+    preceded by a four-byte length value.
     """
 
     try:
-        credential = DefaultAzureCredential(
-            exclude_interactive_browser_credential=True
-        )
-
+        credential = get_credential()
         token = credential.get_token(SQL_SCOPE)
 
-        # SQL Server ODBC expects the access token as UTF-16-LE
-        # with a 4-byte length prefix.
         token_bytes = token.token.encode("utf-16-le")
 
         return struct.pack(
@@ -74,13 +93,15 @@ def get_access_token() -> bytes:
         )
 
     except Exception:
-        logger.exception("Failed to acquire Azure SQL access token.")
+        logger.exception(
+            "Failed to acquire Azure SQL access token."
+        )
         raise
 
 
-def create_connection():
+def create_connection() -> pyodbc.Connection:
     """
-    Create and return an authenticated Azure SQL connection.
+    Create an authenticated connection to Azure SQL.
     """
 
     connection_string = get_connection_string()
@@ -95,21 +116,25 @@ def create_connection():
             timeout=30
         )
 
-        logger.info("Successfully connected to Azure SQL Database.")
+        logger.info(
+            "Successfully connected to Azure SQL Database."
+        )
 
         return connection
 
     except pyodbc.Error:
-        logger.exception("Azure SQL database connection failed.")
+        logger.exception(
+            "Azure SQL database connection failed."
+        )
         raise
 
 
 @contextmanager
-def get_db_connection():
+def get_db_connection() -> Iterator[pyodbc.Connection]:
     """
-    Context manager for safe database connection handling.
+    Provide a database connection and close it automatically.
 
-    Automatically closes the connection after use.
+    If an operation fails, roll back any uncommitted transaction.
     """
 
     connection = None
@@ -118,19 +143,41 @@ def get_db_connection():
         connection = create_connection()
         yield connection
 
+    except Exception:
+        if connection is not None:
+            try:
+                connection.rollback()
+            except pyodbc.Error:
+                logger.exception(
+                    "Database rollback failed."
+                )
+
+        raise
+
     finally:
         if connection is not None:
-            connection.close()
+            try:
+                connection.close()
+            except pyodbc.Error:
+                logger.exception(
+                    "Failed to close Azure SQL connection."
+                )
 
 
-def execute_query(query: str, params: tuple = (), fetch: bool = False):
+def execute_query(
+    query: str,
+    params: tuple = (),
+    fetch: bool = False
+):
     """
     Execute a parameterized SQL query.
 
     Args:
         query: SQL statement or stored procedure call.
         params: Query parameters.
-        fetch: True to return rows, False to commit changes.
+        fetch:
+            True  - return fetched rows.
+            False - commit changes and return affected row count.
     """
 
     with get_db_connection() as connection:
@@ -143,11 +190,16 @@ def execute_query(query: str, params: tuple = (), fetch: bool = False):
                 return cursor.fetchall()
 
             connection.commit()
+
             return cursor.rowcount
 
         except Exception:
             connection.rollback()
-            logger.exception("Database query execution failed.")
+
+            logger.exception(
+                "Database query execution failed."
+            )
+
             raise
 
         finally:

@@ -6,14 +6,17 @@ logger = logging.getLogger(__name__)
 
 
 class StudentNotFoundError(Exception):
+    """Raised when the requested student does not exist."""
     pass
 
 
 class ConcurrentUpdateError(Exception):
+    """Raised when the student record has changed since it was read."""
     pass
 
 
 class InvalidFeeAmountError(Exception):
+    """Raised when the payment amount is invalid."""
     pass
 
 
@@ -31,53 +34,50 @@ def update_student_paid_amount(
     RowVersion prevents stale administrator updates.
     """
 
-    # Validate the administrator identity.
+    # 1. Validate the administrator identity.
     if not updated_by or not updated_by.strip():
         raise ValueError("Administrator identity is required.")
 
-    # Validate and normalize the payment amount.
+    # 2. Validate the student ID.
+    if not isinstance(student_id, int) or student_id <= 0:
+        raise ValueError("StudentID must be a positive integer.")
+
+    # 3. Validate the RowVersion.
+    if (
+        not isinstance(expected_row_version, bytes)
+        or len(expected_row_version) != 8
+    ):
+        raise ValueError("A valid 8-byte RowVersion is required.")
+
+    # 4. Validate and normalize the payment amount.
     try:
         amount = Decimal(str(new_paid_amount))
     except (InvalidOperation, ValueError, TypeError):
-        raise InvalidFeeAmountError("PaidAmount must be a valid number.")
+        raise InvalidFeeAmountError(
+            "PaidAmount must be a valid number."
+        )
 
     if not amount.is_finite() or amount < 0:
         raise InvalidFeeAmountError(
             "PaidAmount must be a finite, non-negative number."
         )
 
-    if amount.as_tuple().exponent < -2:
+    # Allow trailing zeros, but reject more than two
+    # meaningful decimal places.
+    try:
+        if amount != amount.quantize(Decimal("0.01")):
+            raise InvalidFeeAmountError(
+                "PaidAmount cannot have more than two decimal places."
+            )
+    except InvalidOperation:
         raise InvalidFeeAmountError(
-            "PaidAmount cannot have more than two decimal places."
+            "PaidAmount is outside the supported numeric range."
         )
 
     cursor = connection.cursor()
 
     try:
-        # TEMPORARY DIAGNOSTIC: inspect the current database value.
-        cursor.execute(
-            """
-            SELECT
-                StudentID,
-                sys.fn_varbintohexstr(RowVersion),
-                DATALENGTH(RowVersion)
-            FROM dbo.Students
-            WHERE StudentID = ?
-            """,
-            (student_id,)
-        )
-
-        diagnostic_row = cursor.fetchone()
-
-        logger.warning(
-            "ROWVERSION DEBUG | StudentID=%s | Expected=%s | Current=%s | Length=%s",
-            student_id,
-            expected_row_version.hex(),
-            diagnostic_row[1] if diagnostic_row else "STUDENT_NOT_FOUND",
-            diagnostic_row[2] if diagnostic_row else None
-        )
-
-        # Update only if the supplied RowVersion is still current.
+        # 5. Update only if the supplied RowVersion is current.
         update_query = """
             UPDATE dbo.Students
             SET PaidAmount = ?
@@ -102,9 +102,10 @@ def update_student_paid_amount(
 
         updated_row = cursor.fetchone()
 
+        # 6. Handle missing students, invalid amounts
+        # and concurrent updates.
         if updated_row is None:
-            # Distinguish a missing student from a stale version
-            # or an amount greater than the total fee.
+
             cursor.execute(
                 """
                 SELECT StudentID, RowVersion, TotalFee
@@ -125,14 +126,16 @@ def update_student_paid_amount(
                 )
 
             raise ConcurrentUpdateError(
-                "The student fee record changed. Fetch the latest record and retry."
+                "The student fee record changed. "
+                "Fetch the latest record and retry."
             )
 
+        # 7. Read the old and new payment values.
         old_amount = Decimal(str(updated_row.OldPaidAmount))
         saved_amount = Decimal(str(updated_row.NewPaidAmount))
         new_row_version = bytes(updated_row.NewRowVersion)
 
-        # Insert the audit record in the same transaction.
+        # 8. Insert the audit record.
         cursor.execute(
             """
             INSERT INTO dbo.FeeAuditLog
@@ -152,7 +155,7 @@ def update_student_paid_amount(
             )
         )
 
-        # Commit only after both the update and audit insert succeed.
+        # 9. Commit both operations together.
         connection.commit()
 
         logger.info(
@@ -169,26 +172,38 @@ def update_student_paid_amount(
         }
 
     except Exception:
+        # Roll back the fee update if any operation fails.
         connection.rollback()
+
         logger.exception(
             "Fee update transaction failed for StudentID %s",
             student_id
         )
+
         raise
 
     finally:
         cursor.close()
 
 
-def verify_database_admin(connection, email: str, token_roles: list) -> dict:
+def verify_database_admin(
+    connection,
+    email: str,
+    token_roles: list
+) -> dict:
     """
-    Confirm that the verified Entra identity exists in dbo.Administrators
-    and has a matching administrator role.
+    Verify that the Entra-authenticated user exists in
+    dbo.Administrators and has a matching administrator role.
     """
 
-    if not email:
+    # 1. Validate the administrator identity.
+    if not email or not email.strip():
         raise ValueError("Administrator email is required.")
 
+    if not isinstance(token_roles, list):
+        raise PermissionError("Invalid administrator roles.")
+
+    # 2. Find the administrator in Azure SQL.
     cursor = connection.cursor()
 
     try:
@@ -205,18 +220,25 @@ def verify_database_admin(connection, email: str, token_roles: list) -> dict:
 
         if admin is None:
             raise PermissionError(
-                "Administrator is not registered in the fee management system."
+                "Administrator is not registered "
+                "in the fee management system."
             )
 
+        # 3. Check the database administrator role.
         database_role = admin.Role
+
         allowed_roles = {"FeeAdmin", "SuperAdmin"}
 
         if database_role not in allowed_roles:
-            raise PermissionError("Invalid administrator role.")
+            raise PermissionError(
+                "Invalid administrator role."
+            )
 
+        # 4. Ensure the Entra role matches the database role.
         if database_role not in token_roles:
             raise PermissionError(
-                "Entra ID role does not match the database administrator role."
+                "Entra ID role does not match "
+                "the database administrator role."
             )
 
         return {

@@ -30,19 +30,16 @@ app = msal.PublicClientApplication(
 )
 
 
+
 # ============================================================
 # 3. ACQUIRE STUDENT ACCESS TOKEN
+#    Interactive Browser Authentication
 # ============================================================
 
-flow = app.initiate_device_flow(scopes=SCOPES)
-
-if "user_code" not in flow:
-    raise RuntimeError(f"Device flow failed: {flow}")
-
-print("\nMicrosoft Entra ID sign-in required:")
-print(flow["message"])
-
-result = app.acquire_token_by_device_flow(flow)
+result = app.acquire_token_interactive(
+    scopes=SCOPES,
+    prompt="select_account"
+)
 
 if "access_token" not in result:
     raise RuntimeError(
@@ -57,11 +54,14 @@ token = result["access_token"]
 print("\nAccess token acquired successfully.")
 
 
+
 # ============================================================
 # 4. INSPECT TOKEN CLAIMS
 # ============================================================
 
-# Diagnostic decoding only. The API performs full validation.
+# Diagnostic decoding only.
+# The API performs actual signature, issuer, audience and
+# expiration validation.
 
 claims = jwt.decode(
     token,
@@ -89,7 +89,9 @@ headers = {
 }
 
 student_url = (
-    "http://localhost:7071/api/students/1010/fee-status"
+    "https://func-fee-management-dev-b5h5ehgecdarcabj."
+    "centralindia-01.azurewebsites.net"
+    "/api/students/1002/fee-status"
 )
 
 student_response = requests.get(
@@ -109,7 +111,9 @@ print("======================================\n")
 # ============================================================
 
 admin_url = (
-    "http://localhost:7071/api/fees/students/1010"
+    "https://func-fee-management-dev-b5h5ehgecdarcabj."
+    "centralindia-01.azurewebsites.net"
+    "/api/fees/students/1010"
 )
 
 # Deliberately invalid/placeholder values.

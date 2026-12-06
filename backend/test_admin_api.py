@@ -1,5 +1,6 @@
 
 import json
+import os
 import urllib.request
 import urllib.error
 
@@ -8,19 +9,30 @@ from msal import PublicClientApplication
 
 
 # ============================================================
-# 1. LOAD LOCAL AZURE FUNCTION SETTINGS
+# 1. ENTRA ID CONFIGURATION
 # ============================================================
 
-with open("local.settings.json", "r") as file:
-    settings = json.load(file)["Values"]
+tenant_id = os.environ["ENTRA_TENANT_ID"]
+client_id = os.environ["ENTRA_CLIENT_ID"]
+api_client_id = os.environ["ENTRA_API_CLIENT_ID"]
 
-tenant_id = settings["ENTRA_TENANT_ID"]
-client_id = settings["ENTRA_CLIENT_ID"]
-api_client_id = settings["ENTRA_API_CLIENT_ID"]
+authority = f"https://login.microsoftonline.com/{tenant_id}"
 
-authority = (
-    f"https://login.microsoftonline.com/{tenant_id}"
-)
+scopes = [
+    f"api://{api_client_id}/access_as_user"
+]
+
+BASE_URL = "http://localhost:7071/api"
+STUDENT_ID = 1002
+
+# Test modes:
+# "invalid"     -> Submit an amount greater than TotalFee
+# "valid"       -> Submit a valid amount
+# "concurrency" -> Reserved for a separate concurrency test
+TEST_MODE = "valid"
+
+# Used only in invalid mode.
+INVALID_TEST_AMOUNT = 90000
 
 
 # ============================================================
@@ -32,41 +44,26 @@ app = PublicClientApplication(
     authority=authority
 )
 
-flow = app.initiate_device_flow(
-    scopes=[
-        f"api://{api_client_id}/access_as_user"
-    ]
+print("\nStarting administrator authentication...")
+
+result = app.acquire_token_interactive(
+    scopes=scopes,
+    prompt="select_account"
 )
-
-if "user_code" not in flow:
-    raise RuntimeError(
-        f"Device flow failed: {flow}"
-    )
-
-print("\nAdministrator sign-in required:")
-print(flow["message"])
-
-result = app.acquire_token_by_device_flow(flow)
 
 if "access_token" not in result:
     raise RuntimeError(
-        result.get(
-            "error_description",
-            "Token acquisition failed."
-        )
+        result.get("error_description", "Token acquisition failed.")
     )
 
 token = result["access_token"]
 
-print("\nAccess token acquired successfully.")
+print("Access token acquired successfully.")
 
 
 # ============================================================
-# 3. INSPECT TOKEN CLAIMS
+# 3. CHECK ADMINISTRATOR ROLE
 # ============================================================
-
-# Diagnostic decoding only.
-# The Azure Function independently validates the JWT signature.
 
 claims = jwt.decode(
     token,
@@ -86,8 +83,6 @@ print("Object ID:", claims.get("oid"))
 print("Scopes:", claims.get("scp"))
 print("=============================================")
 
-
-# Stop if the signed-in user is not an administrator.
 if not {"FeeAdmin", "SuperAdmin"}.intersection(roles):
     raise PermissionError(
         "Signed-in account does not have FeeAdmin or SuperAdmin role."
@@ -95,65 +90,178 @@ if not {"FeeAdmin", "SuperAdmin"}.intersection(roles):
 
 
 # ============================================================
-# 4. PREPARE ADMINISTRATOR FEE UPDATE
+# 4. HELPER FUNCTION FOR API REQUESTS
 # ============================================================
 
-# Student 1002: Priya Patel
-# TotalFee: 80000
-# Current PaidAmount: 45000
-#
-# Submit the same amount to test administrator authorization.
-# This does not increase the student's payment.
+def call_api(url, method="GET", payload=None):
+    """Send an authenticated request to the Azure Function API."""
 
-student_id = 1002
+    data = None
+
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json"
+    }
+
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+
+    request = urllib.request.Request(
+        url,
+        data=data,
+        headers=headers,
+        method=method
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            response_body = response.read().decode("utf-8")
+
+            try:
+                response_data = json.loads(response_body)
+            except json.JSONDecodeError:
+                response_data = {"response": response_body}
+
+            return response.status, response_data
+
+    except urllib.error.HTTPError as error:
+        response_body = error.read().decode("utf-8")
+
+        try:
+            response_data = json.loads(response_body)
+        except json.JSONDecodeError:
+            response_data = {"error": response_body}
+
+        return error.code, response_data
+
+    except urllib.error.URLError as error:
+        raise ConnectionError(
+            f"Unable to connect to API: {error.reason}"
+        ) from error
+
+
+# ============================================================
+# 5. ADMINISTRATOR FEE LOOKUP
+# ============================================================
+
+print("\n========== ADMIN FEE LOOKUP ==========")
+
+lookup_url = (
+    f"{BASE_URL}/manage/students/{STUDENT_ID}/fee"
+)
+
+status, student = call_api(lookup_url)
+
+print("HTTP Status:", status)
+print("Response:", json.dumps(student, indent=4))
+
+if status != 200:
+    raise RuntimeError(
+        "Administrator fee lookup failed. Update test stopped."
+    )
+
+row_version = student.get("row_version")
+
+if not isinstance(row_version, str) or len(row_version) != 16:
+    raise ValueError(
+        "API did not return a valid 8-byte RowVersion."
+    )
+
+bytes.fromhex(row_version)
+
+total_fee = float(student["total_fee"])
+current_paid_amount = float(student["paid_amount"])
+
+print("\nCurrent RowVersion:", row_version)
+
+
+# ============================================================
+# 6. PREPARE TEST PAYMENT AMOUNT
+# ============================================================
+
+print("\n========== ADMIN FEE UPDATE TEST ==========")
+
+print("StudentID:", STUDENT_ID)
+print("Total Fee:", total_fee)
+print("Current PaidAmount:", current_paid_amount)
+
+if TEST_MODE == "invalid":
+    new_paid_amount = INVALID_TEST_AMOUNT
+
+    print("\nTest Mode: INVALID PAYMENT")
+    print("Testing amount:", new_paid_amount)
+
+    if new_paid_amount <= total_fee:
+        raise ValueError(
+            "Invalid test configuration: amount must exceed TotalFee."
+        )
+
+elif TEST_MODE == "valid":
+    new_paid_amount = float(
+        input("\nEnter a valid new cumulative PaidAmount: ").strip()
+    )
+
+    if new_paid_amount < 0 or new_paid_amount > total_fee:
+        raise ValueError(
+            "Enter an amount between zero and TotalFee."
+        )
+
+elif TEST_MODE == "concurrency":
+    raise NotImplementedError(
+        "Concurrency testing will use a separate controlled test."
+    )
+
+else:
+    raise ValueError(f"Unknown TEST_MODE: {TEST_MODE}")
+
 
 payload = {
-    "paid_amount": 45000,
-    "row_version": "0000000000000fa2"
+    "paid_amount": new_paid_amount,
+    "row_version": row_version
 }
 
 
 # ============================================================
-# 5. SEND PUT REQUEST TO AZURE FUNCTION
+# 7. SEND PUT REQUEST
 # ============================================================
 
-url = (
-    f"http://localhost:7071/api/fees/students/{student_id}"
+update_url = (
+    f"{BASE_URL}/fees/students/{STUDENT_ID}"
 )
 
-request = urllib.request.Request(
-    url,
-    data=json.dumps(payload).encode("utf-8"),
-    headers={
-        "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json"
-    },
-    method="PUT"
+status, response = call_api(
+    update_url,
+    method="PUT",
+    payload=payload
 )
 
+print("\n========== ADMIN UPDATE RESPONSE ==========")
+print("HTTP Status:", status)
+print("Response:", json.dumps(response, indent=4))
+print("===========================================")
+
 
 # ============================================================
-# 6. DISPLAY API RESPONSE
+# 8. EVALUATE TEST RESULT
 # ============================================================
 
-try:
-    with urllib.request.urlopen(
-        request,
-        timeout=30
-    ) as response:
+if TEST_MODE == "invalid":
 
-        print("\n========== ADMIN API RESPONSE ==========")
-        print("HTTP Status:", response.status)
-        print("Response:", response.read().decode("utf-8"))
-        print("========================================")
+    if (
+        status == 400
+        and response.get("error") == "PaidAmount cannot exceed TotalFee."
+    ):
+        print("\nPASS: Invalid payment amount was correctly rejected.")
 
-except urllib.error.HTTPError as error:
+    else:
+        print("\nFAIL: Invalid payment validation did not behave as expected.")
 
-    print("\n========== ADMIN API RESPONSE ==========")
-    print("HTTP Status:", error.code)
-    print("Response:", error.read().decode("utf-8"))
-    print("========================================")
+elif TEST_MODE == "valid":
 
-except urllib.error.URLError as error:
+    if status == 200:
+        print("\nPASS: Administrator fee update succeeded.")
 
-    print("\nConnection error:", error.reason)
+    else:
+        print("\nFAIL: Valid administrator fee update was rejected.")
+        print("Check the API response above.")
+
