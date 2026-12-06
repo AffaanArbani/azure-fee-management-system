@@ -1,0 +1,179 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "$connections": {
+      "defaultValue": {},
+      "type": "Object"
+    }
+  },
+  "triggers": {
+    "Recurrence": {
+      "recurrence": {
+        "interval": 1,
+        "frequency": "Day",
+        "timeZone": "India Standard Time",
+        "schedule": {
+          "hours": [
+            9
+          ],
+          "minutes": [
+            0
+          ]
+        },
+        "startTime": "2026-12-06T09:00:00"
+      },
+      "evaluatedRecurrence": {
+        "interval": 1,
+        "frequency": "Day",
+        "timeZone": "India Standard Time",
+        "schedule": {
+          "hours": [
+            9
+          ],
+          "minutes": [
+            0
+          ]
+        },
+        "startTime": "2026-12-06T09:00:00"
+      },
+      "type": "Recurrence"
+    }
+  },
+  "actions": {
+    "Execute_stored_procedure_(V2)": {
+      "runAfter": {},
+      "type": "ApiConnection",
+      "inputs": {
+        "host": {
+          "connection": {
+            "name": "@parameters('$connections')['sql']['connectionId']"
+          }
+        },
+        "method": "post",
+        "body": {},
+        "path": "/v2/datasets/@{encodeURIComponent(encodeURIComponent('sql-fee-management-dev.database.windows.net'))},@{encodeURIComponent(encodeURIComponent('fee-management-db'))}/procedures/@{encodeURIComponent(encodeURIComponent('[dbo].[usp_GetOverdueStudentsForReminder]'))}"
+      }
+    },
+    "For_each": {
+      "foreach": "@body('Execute_stored_procedure_(V2)')?['ResultSets']?['Table1']",
+      "actions": {
+        "Execute_stored_procedure_(V2)_1": {
+          "type": "ApiConnection",
+          "inputs": {
+            "host": {
+              "connection": {
+                "name": "@parameters('$connections')['sql']['connectionId']"
+              }
+            },
+            "method": "post",
+            "body": {
+              "Email": "@items('For_each')?['Email']",
+              "ReminderForDate": "@items('For_each')?['ReminderForDate']",
+              "StudentID": "@int(items('For_each')?['StudentID'])"
+            },
+            "path": "/v2/datasets/@{encodeURIComponent(encodeURIComponent('sql-fee-management-dev.database.windows.net'))},@{encodeURIComponent(encodeURIComponent('fee-management-db'))}/procedures/@{encodeURIComponent(encodeURIComponent('[dbo].[usp_ClaimStudentReminder]'))}"
+          }
+        },
+        "Condition": {
+          "actions": {
+            "Send_an_email_(V2)": {
+              "type": "ApiConnection",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['outlook']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "body": {
+                  "To": "@items('For_each')?['Email']",
+                  "Subject": "Fee Payment Reminder - Pending Dues",
+                  "Body": "<p class=\"editor-paragraph\">Dear @{items('For_each')?['Name']},<br><br>This is a reminder that your course fee payment is overdue.<br><br>Student ID: @{items('For_each')?['StudentID']}<br>Total Fee: ₹@{items('For_each')?['TotalFee']}<br>Amount Paid: ₹@{items('For_each')?['PaidAmount']}<br>Outstanding Balance: ₹@{items('For_each')?['Balance']}<br>Due Date: @{formatDateTime(items('For_each')?['DueDate'],'dd-MM-yyyy')}<br><br>Please arrange to pay the outstanding amount at the earliest.<br><br>Regards,<br>Fee Management Team</p>",
+                  "Importance": "Normal"
+                },
+                "path": "/v2/Mail"
+              }
+            },
+            "Execute_stored_procedure_(V2)_2": {
+              "runAfter": {
+                "Send_an_email_(V2)": [
+                  "Succeeded"
+                ]
+              },
+              "type": "ApiConnection",
+              "inputs": {
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['sql']['connectionId']"
+                  }
+                },
+                "method": "post",
+                "body": {
+                  "ReminderForDate": "@items('For_each')?['ReminderForDate']",
+                  "Status": "Sent",
+                  "StudentID": "@int(items('For_each')?['StudentID'])"
+                },
+                "path": "/v2/datasets/@{encodeURIComponent(encodeURIComponent('sql-fee-management-dev.database.windows.net'))},@{encodeURIComponent(encodeURIComponent('fee-management-db'))}/procedures/@{encodeURIComponent(encodeURIComponent('[dbo].[usp_UpdateReminderStatus]'))}"
+              }
+            },
+            "Handle_Email_Failure": {
+              "actions": {
+                "Execute_stored_procedure_(V2)_3": {
+                  "type": "ApiConnection",
+                  "inputs": {
+                    "host": {
+                      "connection": {
+                        "name": "@parameters('$connections')['sql']['connectionId']"
+                      }
+                    },
+                    "method": "post",
+                    "body": {
+                      "ReminderForDate": "@items('For_each')?['ReminderForDate']",
+                      "Status": "Failed",
+                      "StudentID": "@int(items('For_each')?['StudentID'])"
+                    },
+                    "path": "/v2/datasets/@{encodeURIComponent(encodeURIComponent('sql-fee-management-dev.database.windows.net'))},@{encodeURIComponent(encodeURIComponent('fee-management-db'))}/procedures/@{encodeURIComponent(encodeURIComponent('[dbo].[usp_UpdateReminderStatus]'))}"
+                  }
+                }
+              },
+              "runAfter": {
+                "Send_an_email_(V2)": [
+                  "TimedOut",
+                  "Failed"
+                ]
+              },
+              "type": "Scope"
+            }
+          },
+          "runAfter": {
+            "Execute_stored_procedure_(V2)_1": [
+              "Succeeded"
+            ]
+          },
+          "else": {
+            "actions": {}
+          },
+          "expression": {
+            "and": [
+              {
+                "equals": [
+                  "@int(first(body('Execute_stored_procedure_(V2)_1')?['ResultSets']?['Table1'])?['ReminderClaimed'])",
+                  1
+                ]
+              }
+            ]
+          },
+          "type": "If"
+        }
+      },
+      "runAfter": {
+        "Execute_stored_procedure_(V2)": [
+          "Succeeded"
+        ]
+      },
+      "type": "Foreach"
+    }
+  },
+  "outputs": {}
+}

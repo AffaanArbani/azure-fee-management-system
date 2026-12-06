@@ -1,6 +1,7 @@
 
 import json
 import os
+import sys
 import urllib.request
 import urllib.error
 
@@ -62,7 +63,27 @@ print("Access token acquired successfully.")
 
 
 # ============================================================
-# 3. CHECK ADMINISTRATOR ROLE
+# 3. POSTMAN TOKEN-ONLY MODE
+# ============================================================
+
+# Set POSTMAN_TOKEN_ONLY=1 in CMD to generate a token
+# without calling any API or modifying database records.
+
+if os.getenv("POSTMAN_TOKEN_ONLY") == "1":
+
+    print("\n========== POSTMAN ADMIN ACCESS TOKEN ==========")
+    print(token)
+    print("================================================")
+
+    print("\nToken generated successfully.")
+    print("Copy this token into Postman.")
+    print("No API request or database update was performed.")
+
+    sys.exit(0)
+
+
+# ============================================================
+# 4. CHECK ADMINISTRATOR ROLE
 # ============================================================
 
 claims = jwt.decode(
@@ -90,7 +111,7 @@ if not {"FeeAdmin", "SuperAdmin"}.intersection(roles):
 
 
 # ============================================================
-# 4. HELPER FUNCTION FOR API REQUESTS
+# 5. HELPER FUNCTION FOR API REQUESTS
 # ============================================================
 
 def call_api(url, method="GET", payload=None):
@@ -141,7 +162,7 @@ def call_api(url, method="GET", payload=None):
 
 
 # ============================================================
-# 5. ADMINISTRATOR FEE LOOKUP
+# 6. ADMINISTRATOR FEE LOOKUP
 # ============================================================
 
 print("\n========== ADMIN FEE LOOKUP ==========")
@@ -176,7 +197,7 @@ print("\nCurrent RowVersion:", row_version)
 
 
 # ============================================================
-# 6. PREPARE TEST PAYMENT AMOUNT
+# 7. PREPARE TEST PAYMENT AMOUNT
 # ============================================================
 
 print("\n========== ADMIN FEE UPDATE TEST ==========")
@@ -186,6 +207,7 @@ print("Total Fee:", total_fee)
 print("Current PaidAmount:", current_paid_amount)
 
 if TEST_MODE == "invalid":
+
     new_paid_amount = INVALID_TEST_AMOUNT
 
     print("\nTest Mode: INVALID PAYMENT")
@@ -197,6 +219,7 @@ if TEST_MODE == "invalid":
         )
 
 elif TEST_MODE == "valid":
+
     new_paid_amount = float(
         input("\nEnter a valid new cumulative PaidAmount: ").strip()
     )
@@ -207,11 +230,13 @@ elif TEST_MODE == "valid":
         )
 
 elif TEST_MODE == "concurrency":
+
     raise NotImplementedError(
         "Concurrency testing will use a separate controlled test."
     )
 
 else:
+
     raise ValueError(f"Unknown TEST_MODE: {TEST_MODE}")
 
 
@@ -222,7 +247,7 @@ payload = {
 
 
 # ============================================================
-# 7. SEND PUT REQUEST
+# 8. SEND PUT REQUEST
 # ============================================================
 
 update_url = (
@@ -242,7 +267,7 @@ print("===========================================")
 
 
 # ============================================================
-# 8. EVALUATE TEST RESULT
+# 9. EVALUATE TEST RESULT
 # ============================================================
 
 if TEST_MODE == "invalid":
@@ -264,4 +289,3 @@ elif TEST_MODE == "valid":
     else:
         print("\nFAIL: Valid administrator fee update was rejected.")
         print("Check the API response above.")
-

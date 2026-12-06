@@ -50,6 +50,8 @@ if "access_token" not in result:
     )
 
 token = result["access_token"]
+print("\nACCESS TOKEN FOR POSTMAN:\n")
+print(token)
 
 print("\nAccess token acquired successfully.")
 
@@ -91,7 +93,7 @@ headers = {
 student_url = (
     "https://func-fee-management-dev-b5h5ehgecdarcabj."
     "centralindia-01.azurewebsites.net"
-    "/api/students/1002/fee-status"
+    "/api/students/1010/fee-status"
 )
 
 student_response = requests.get(
