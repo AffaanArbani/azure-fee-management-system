@@ -1,0 +1,17 @@
+
+local.settings.json
+.env
+.env.*
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+tests/
+test_*.py
+.git/
+.gitignore
+.vscode/
