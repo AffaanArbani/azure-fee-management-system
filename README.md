@@ -18,7 +18,9 @@ I also integrated API Management for API gateway controls, Microsoft Entra ID fo
 
 ## Architecture
 
-![Azure Fee Management System Architecture](docs/architecture.svg)
+<p align="center">
+  <img src="docs/architecture.svg" alt="Azure Fee Management System Architecture" width="100%">
+</p>
 
 ### Azure Resources
 
