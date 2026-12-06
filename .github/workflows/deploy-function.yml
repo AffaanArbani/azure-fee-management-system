@@ -1,0 +1,47 @@
+
+name: Deploy Fee Management Azure Function
+
+on:
+  push:
+    branches:
+      - feature/database
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Verify backend files
+        working-directory: backend
+        run: |
+          python -m compileall function_app.py shared admin
+          test -f host.json
+          test -f requirements.txt
+
+      - name: Login to Azure using OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy Azure Function
+        uses: Azure/functions-action@v1
+        with:
+          app-name: func-fee-management-dev
+          package: backend
+          remote-build: true
+          respect-funcignore: true
