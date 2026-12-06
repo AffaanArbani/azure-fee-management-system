@@ -51,7 +51,6 @@ if "access_token" not in result:
 
 token = result["access_token"]
 print("\nACCESS TOKEN FOR POSTMAN:\n")
-print(token)
 
 print("\nAccess token acquired successfully.")
 

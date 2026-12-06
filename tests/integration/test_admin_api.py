@@ -72,7 +72,6 @@ print("Access token acquired successfully.")
 if os.getenv("POSTMAN_TOKEN_ONLY") == "1":
 
     print("\n========== POSTMAN ADMIN ACCESS TOKEN ==========")
-    print(token)
     print("================================================")
 
     print("\nToken generated successfully.")
